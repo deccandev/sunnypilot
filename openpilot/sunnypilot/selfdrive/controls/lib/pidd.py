@@ -19,7 +19,7 @@ from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 # gains are in lateral acceleration, scaled to torque per degree by each car's vehicle model and latAccelFactor
 PIDD_VERSION = 2.0
 INTERP_SPEEDS = [1.0, 1.5, 2.0, 3.0, 5.0, 7.5, 10.0, 15.0, 30.0]
-KP_INTERP = [250.0, 120.0, 65.0, 30.0, 11.5, 5.5, 3.5, 2.0, 0.8]
+KP_INTERP = [250.0, 120.0, 65.0, 30.0, 11.5, 5.5, 4.0, 2.6, 1.15]
 TD_INTERP = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.15, 0.2]
 HIGH_SPEED_BP = [25.0, 29.0]
 TURN_RATE_BP = [5.0, 20.0]
