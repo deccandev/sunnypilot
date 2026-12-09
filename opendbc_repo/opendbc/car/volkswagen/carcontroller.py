@@ -42,6 +42,7 @@ OK_TAP_FRAMES = 50                   # 0.5 s between set-speed taps
 OK_DOWN_FRAMES = 25                   # 0.25 s between down taps while held (2 mph/s)
 OK_TAP_FRAMES_MIN = 15               # fastest tap rate when climbing back
 OK_RESUME_MAX_TAPS = 60
+HOLD_AT_STOP = True                  # stock ACC: never auto-resume from a stop; driver presses gas (or RES) to go
 DRIVER_GRA_BUTTONS = ("GRA_Abbrechen", "GRA_Tip_Setzen", "GRA_Tip_Hoch", "GRA_Tip_Runter", "GRA_Tip_Wiederaufnahme")
 
 
@@ -67,6 +68,7 @@ class CarController(CarControllerBase):
     self.ok_resume = False
     self.ok_resume_taps = 0
     self.ok_tap_frame = -1000
+    self.stop_hold_logged = False
     self.hca_mitigation = HCAMitigation(self.CCP)
 
   def update(self, CC, CC_SP, CS, now_nanos):
@@ -154,9 +156,19 @@ class CarController(CarControllerBase):
     ok_tap_ready = (gra_send_ready and CS.out.cruiseState.enabled and not driver_gra and
                     self.frame - self.ok_tap_frame >= tap_interval)
 
-    if gra_send_ready and (CC.cruiseControl.cancel or CC.cruiseControl.resume):
+    # Hold at stop: drop openpilot's automatic Resume press while stock ACC is holding the car at 0
+    resume = CC.cruiseControl.resume
+    if HOLD_AT_STOP and resume and CS.out.cruiseState.standstill:
+      resume = False
+      if not self.stop_hold_logged:
+        carlog.info("Hold at stop: auto-resume blocked, waiting for gas or RES")
+        self.stop_hold_logged = True
+    elif not CS.out.cruiseState.standstill:
+      self.stop_hold_logged = False
+
+    if gra_send_ready and (CC.cruiseControl.cancel or resume):
       can_sends.append(self.CCS.create_acc_buttons_control(self.packer_pt, self.CAN.ext, CS.gra_stock_values,
-                                                           cancel=CC.cruiseControl.cancel, resume=CC.cruiseControl.resume))
+                                                           cancel=CC.cruiseControl.cancel, resume=resume))
     elif ok_tap_ready and ok_hold >= OK_HOLD_FRAMES and v_set > OK_SLOW_FLOOR + 0.2:
       can_sends.append(self.CCS.create_acc_buttons_control(self.packer_pt, self.CAN.ext, CS.gra_stock_values, decel=True))
       self.ok_tap_frame = self.frame
