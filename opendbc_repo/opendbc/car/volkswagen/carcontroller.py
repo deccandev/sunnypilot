@@ -35,9 +35,11 @@ class HCAMitigation:
 
 
 # Long-hold OK button slow-down (stock ACC only)
-OK_HOLD_FRAMES = 100                 # 1 s at 100 Hz before slowing starts
-OK_SLOW_FLOOR = 20 * CV.MPH_TO_MS    # stop lowering the set speed here
+OK_HOLD_FRAMES = 30                  # 0.3 s: long enough to ignore a normal OK press in the cluster menu
+OK_SLOW_FLOOR = 20 * CV.MPH_TO_MS    # lowest set speed while held, so the car settles at 20 mph
 OK_RESUME_MIN_SPEED = 10 * CV.MPH_TO_MS
+OK_LEAD = 5 * CV.MPH_TO_MS           # while held, keep the set speed at most this far below real speed
+OK_SNAP_GAP = 3 * CV.MPH_TO_MS       # set speed this far above real speed: press SET once to snap it down
 OK_TAP_FRAMES = 50                   # 0.5 s between set-speed taps
 OK_DOWN_FRAMES = 25                   # 0.25 s between down taps while held (2 mph/s)
 OK_TAP_FRAMES_MIN = 15               # fastest tap rate when climbing back
@@ -67,6 +69,7 @@ class CarController(CarControllerBase):
     self.ok_resume = False
     self.ok_resume_taps = 0
     self.ok_tap_frame = -1000
+    self.ok_snapped = False
     self.hca_mitigation = HCAMitigation(self.CCP)
 
   def update(self, CC, CC_SP, CS, now_nanos):
@@ -148,6 +151,8 @@ class CarController(CarControllerBase):
       self.ok_resume_taps = 0
       carlog.info(f"OK hold released after {self.ok_hold_prev * DT_CTRL:.1f}s, returning to {self.ok_set_before * CV.MS_TO_MPH:.0f} mph")
     self.ok_hold_prev = ok_hold
+    if ok_hold == 0:
+      self.ok_snapped = False
     if self.ok_resume and (ok_hold > 0 or driver_gra or not CS.out.cruiseState.enabled or CS.out.vEgo < OK_RESUME_MIN_SPEED):
       self.ok_resume = False
     tap_interval = max(OK_TAP_FRAMES_MIN, OK_TAP_FRAMES - 5 * self.ok_resume_taps) if self.ok_resume else OK_DOWN_FRAMES
@@ -157,7 +162,12 @@ class CarController(CarControllerBase):
     if gra_send_ready and (CC.cruiseControl.cancel or CC.cruiseControl.resume):
       can_sends.append(self.CCS.create_acc_buttons_control(self.packer_pt, self.CAN.ext, CS.gra_stock_values,
                                                            cancel=CC.cruiseControl.cancel, resume=CC.cruiseControl.resume))
-    elif ok_tap_ready and ok_hold >= OK_HOLD_FRAMES and v_set > OK_SLOW_FLOOR + 0.2:
+    elif ok_tap_ready and ok_hold >= OK_HOLD_FRAMES and not self.ok_snapped and v_set > CS.out.vEgo + OK_SNAP_GAP:
+      # set speed is well above real speed (e.g. stuck behind traffic): SET snaps it to real speed in one press
+      can_sends.append(self.CCS.create_acc_buttons_control(self.packer_pt, self.CAN.ext, CS.gra_stock_values, set_speed=True))
+      self.ok_tap_frame = self.frame
+      self.ok_snapped = True
+    elif ok_tap_ready and ok_hold >= OK_HOLD_FRAMES and v_set > max(OK_SLOW_FLOOR, CS.out.vEgo - OK_LEAD) + 0.2:
       can_sends.append(self.CCS.create_acc_buttons_control(self.packer_pt, self.CAN.ext, CS.gra_stock_values, decel=True))
       self.ok_tap_frame = self.frame
     elif ok_tap_ready and self.ok_resume:
