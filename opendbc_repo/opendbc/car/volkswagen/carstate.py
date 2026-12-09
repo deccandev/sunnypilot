@@ -19,6 +19,7 @@ class CarState(CarStateBase):
     self.upscale_lead_car_signal = False
     self.eps_stock_values = False
     self.acc_type = 0
+    self.ok_hold_frames = 0  # frames the right-hand OK wheel button has been held
 
   def update_button_enable(self, buttonEvents: list[structs.CarState.ButtonEvent]):
     if not self.CP.pcmCruise:
@@ -134,6 +135,10 @@ class CarState(CarStateBase):
     self.gra_stock_values = pt_cp.vl["GRA_ACC_01"]
 
     ret.buttonEvents = self.create_button_events(pt_cp, self.CCP.BUTTONS)
+
+    # Right-hand OK wheel button (MFL_Tasten_Kon_01 key code 7), used for long-hold slow-down
+    ok_down = pt_cp.vl["MFL_Tasten_Kon_01"]["MFL_Tastencode_1"] == 7
+    self.ok_hold_frames = self.ok_hold_frames + 1 if ok_down else 0
 
     ret.lowSpeedAlert = self.update_low_speed_alert(ret.vEgo)
 
@@ -324,6 +329,7 @@ class CarState(CarStateBase):
       pt_messages += [
         ("Blinkmodi_02", 1)  # From J519 BCM (sent at 1Hz when no lights active, 50Hz when active)
       ]
+      pt_messages.append(("MFL_Tasten_Kon_01", float("nan")))  # wheel buttons, edge-triggered: no timeout
     if CP.flags & VolkswagenFlags.STOCK_HCA_PRESENT:
       cam_messages += [
         ("HCA_01", 1),  # From R242 Driver assistance camera, 50Hz if steering/1Hz if not

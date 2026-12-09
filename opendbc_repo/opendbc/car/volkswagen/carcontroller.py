@@ -1,6 +1,7 @@
 import numpy as np
 from opendbc.can import CANPacker
 from opendbc.car import Bus, DT_CTRL, structs
+from opendbc.car.carlog import carlog
 from opendbc.car.lateral import apply_driver_steer_torque_limits
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.interfaces import CarControllerBase
@@ -33,6 +34,17 @@ class HCAMitigation:
     return apply_torque
 
 
+# Long-hold OK button slow-down (stock ACC only)
+OK_HOLD_FRAMES = 100                 # 1 s at 100 Hz before slowing starts
+OK_SLOW_FLOOR = 20 * CV.MPH_TO_MS    # stop lowering the set speed here
+OK_RESUME_MIN_SPEED = 10 * CV.MPH_TO_MS
+OK_TAP_FRAMES = 50                   # 0.5 s between set-speed taps
+OK_DOWN_FRAMES = 25                   # 0.25 s between down taps while held (2 mph/s)
+OK_TAP_FRAMES_MIN = 15               # fastest tap rate when climbing back
+OK_RESUME_MAX_TAPS = 60
+DRIVER_GRA_BUTTONS = ("GRA_Abbrechen", "GRA_Tip_Setzen", "GRA_Tip_Hoch", "GRA_Tip_Runter", "GRA_Tip_Wiederaufnahme")
+
+
 class CarController(CarControllerBase):
   def __init__(self, dbc_names, CP, CP_SP):
     super().__init__(dbc_names, CP, CP_SP)
@@ -50,6 +62,11 @@ class CarController(CarControllerBase):
 
     self.apply_torque_last = 0
     self.gra_acc_counter_last = None
+    self.ok_hold_prev = 0
+    self.ok_set_before = 0.
+    self.ok_resume = False
+    self.ok_resume_taps = 0
+    self.ok_tap_frame = -1000
     self.hca_mitigation = HCAMitigation(self.CCP)
 
   def update(self, CC, CC_SP, CS, now_nanos):
@@ -119,9 +136,38 @@ class CarController(CarControllerBase):
     # **** Stock ACC Button Controls **************************************** #
 
     gra_send_ready = self.CP.pcmCruise and CS.gra_stock_values["COUNTER"] != self.gra_acc_counter_last
+
+    # Long-hold OK: lower the set speed while held, then climb back to the earlier set speed on release
+    ok_hold = CS.ok_hold_frames
+    v_set = CS.out.cruiseState.speed
+    driver_gra = any(CS.gra_stock_values[s] for s in DRIVER_GRA_BUTTONS)
+    if ok_hold == 0 and self.ok_hold_prev == 0 and not self.ok_resume:
+      self.ok_set_before = v_set
+    if ok_hold == 0 and self.ok_hold_prev >= OK_HOLD_FRAMES:
+      self.ok_resume = True
+      self.ok_resume_taps = 0
+      carlog.info(f"OK hold released after {self.ok_hold_prev * DT_CTRL:.1f}s, returning to {self.ok_set_before * CV.MS_TO_MPH:.0f} mph")
+    self.ok_hold_prev = ok_hold
+    if self.ok_resume and (ok_hold > 0 or driver_gra or not CS.out.cruiseState.enabled or CS.out.vEgo < OK_RESUME_MIN_SPEED):
+      self.ok_resume = False
+    tap_interval = max(OK_TAP_FRAMES_MIN, OK_TAP_FRAMES - 5 * self.ok_resume_taps) if self.ok_resume else OK_DOWN_FRAMES
+    ok_tap_ready = (gra_send_ready and CS.out.cruiseState.enabled and not driver_gra and
+                    self.frame - self.ok_tap_frame >= tap_interval)
+
     if gra_send_ready and (CC.cruiseControl.cancel or CC.cruiseControl.resume):
       can_sends.append(self.CCS.create_acc_buttons_control(self.packer_pt, self.CAN.ext, CS.gra_stock_values,
                                                            cancel=CC.cruiseControl.cancel, resume=CC.cruiseControl.resume))
+    elif ok_tap_ready and ok_hold >= OK_HOLD_FRAMES and v_set > OK_SLOW_FLOOR + 0.2:
+      can_sends.append(self.CCS.create_acc_buttons_control(self.packer_pt, self.CAN.ext, CS.gra_stock_values, decel=True))
+      self.ok_tap_frame = self.frame
+    elif ok_tap_ready and self.ok_resume:
+      if v_set < self.ok_set_before - 0.3 and self.ok_resume_taps < OK_RESUME_MAX_TAPS:
+        can_sends.append(self.CCS.create_acc_buttons_control(self.packer_pt, self.CAN.ext, CS.gra_stock_values, accel=True))
+        self.ok_tap_frame = self.frame
+        self.ok_resume_taps += 1
+      else:
+        self.ok_resume = False
+        self.ok_set_before = v_set
 
     new_actuators = actuators.as_builder()
     new_actuators.torque = self.apply_torque_last / self.CCP.STEER_MAX
