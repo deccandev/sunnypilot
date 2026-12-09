@@ -1,6 +1,7 @@
 import numpy as np
 from opendbc.can import CANPacker
 from opendbc.car import Bus, DT_CTRL, structs
+from opendbc.car.carlog import carlog
 from opendbc.car.lateral import apply_driver_steer_torque_limits
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.interfaces import CarControllerBase
@@ -33,6 +34,9 @@ class HCAMitigation:
     return apply_torque
 
 
+HOLD_AT_STOP = True  # stock ACC: never auto-resume from a stop; driver presses gas (or RES) to go
+
+
 class CarController(CarControllerBase):
   def __init__(self, dbc_names, CP, CP_SP):
     super().__init__(dbc_names, CP, CP_SP)
@@ -50,6 +54,7 @@ class CarController(CarControllerBase):
 
     self.apply_torque_last = 0
     self.gra_acc_counter_last = None
+    self.stop_hold_logged = False
     self.hca_mitigation = HCAMitigation(self.CCP)
 
   def update(self, CC, CC_SP, CS, now_nanos):
@@ -119,9 +124,19 @@ class CarController(CarControllerBase):
     # **** Stock ACC Button Controls **************************************** #
 
     gra_send_ready = self.CP.pcmCruise and CS.gra_stock_values["COUNTER"] != self.gra_acc_counter_last
-    if gra_send_ready and (CC.cruiseControl.cancel or CC.cruiseControl.resume):
+    # Hold at stop: drop openpilot's automatic Resume press while stock ACC is holding the car at 0
+    resume = CC.cruiseControl.resume
+    if HOLD_AT_STOP and resume and CS.out.cruiseState.standstill:
+      resume = False
+      if not self.stop_hold_logged:
+        carlog.info("Hold at stop: auto-resume blocked, waiting for gas or RES")
+        self.stop_hold_logged = True
+    elif not CS.out.cruiseState.standstill:
+      self.stop_hold_logged = False
+
+    if gra_send_ready and (CC.cruiseControl.cancel or resume):
       can_sends.append(self.CCS.create_acc_buttons_control(self.packer_pt, self.CAN.ext, CS.gra_stock_values,
-                                                           cancel=CC.cruiseControl.cancel, resume=CC.cruiseControl.resume))
+                                                           cancel=CC.cruiseControl.cancel, resume=resume))
 
     new_actuators = actuators.as_builder()
     new_actuators.torque = self.apply_torque_last / self.CCP.STEER_MAX
